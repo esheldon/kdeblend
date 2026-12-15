@@ -131,12 +131,13 @@ def apply_full_errors(
     res: dict
         The deblend result, modified in place: each object gains
         flux_cov (nband, nband) and has flux_err, s2n, T_err,
-        e1_err and e2_err replaced; s2n is the covariance-aware
-        joint value sqrt(F^T C^-1 F) over the usable bands
+        e1_err, e2_err and e1e2_cov replaced; s2n is the
+        covariance-aware joint value sqrt(F^T C^-1 F) over the
+        usable bands
         (quadrature fallback for a non positive definite
         block).  The gauss-estimator entries
-        are replaced too: gauss_T_err, gauss_e1_err and
-        gauss_e2_err from the weight (wt_cov) rows of the state
+        are replaced too: gauss_T_err, gauss_e1_err, gauss_e2_err
+        and gauss_e1e2_cov from the weight (wt_cov) rows of the state
         covariance, and gauss_flux, gauss_flux_err, gauss_s2n
         plus the new gauss_flux_cov from the flux response.
         Star members get the flux entries only (flux_err,
@@ -314,12 +315,13 @@ def _apply_structure_errors(robj, cov, ic, L):
     if np.all(np.isfinite(fam_err_cov)) and fam_err_cov[2, 2] > 0:
         robj['T_err'] = np.sqrt(fam_err_cov[2, 2])
         if np.isfinite(robj['e1']) and robj['T'] > 0:
-            e1e, e2e, eflags = _shape_errors(
+            e1e, e2e, e12, eflags = _shape_errors(
                 robj['e1'], robj['e2'], robj['T'], fam_err_cov,
             )
             if eflags == 0:
                 robj['e1_err'] = e1e
                 robj['e2_err'] = e2e
+                robj['e1e2_cov'] = e12
                 # e_flags describes the reported errors: these
                 # replace the per-object sandwich values, so a
                 # shape-variance failure there no longer applies.
@@ -339,13 +341,14 @@ def _apply_structure_errors(robj, cov, ic, L):
     if np.all(np.isfinite(gfam_err_cov)) and gfam_err_cov[2, 2] > 0:
         robj['gauss_T_err'] = np.sqrt(gfam_err_cov[2, 2])
         if np.isfinite(robj['gauss_e1']) and robj['gauss_T'] > 0:
-            e1e, e2e, eflags = _shape_errors(
+            e1e, e2e, e12, eflags = _shape_errors(
                 robj['gauss_e1'], robj['gauss_e2'],
                 robj['gauss_T'], gfam_err_cov,
             )
             if eflags == 0:
                 robj['gauss_e1_err'] = e1e
                 robj['gauss_e2_err'] = e2e
+                robj['gauss_e1e2_cov'] = e12
                 robj['gauss_e_flags'] &= ~NONPOS_SHAPE_VAR
 
 
