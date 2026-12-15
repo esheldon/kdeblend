@@ -707,3 +707,89 @@ def test_skip_limit_flags():
     assert res['numiter'] == 1
     for obj in res['objects']:
         assert obj['deblend_flags'] & SKIP_LIMIT != 0
+
+
+def test_shape_errors_delta():
+    """
+    the errors of e1 and e2 and their covariance against the delta
+    method with a numerical jacobian of e = (M1, M2) / T
+    """
+    from kdeblend.deblender import _shape_errors
+
+    rng = np.random.RandomState(7)
+
+    def efun(p):
+        return np.array([p[0] / p[2], p[1] / p[2]])
+
+    for _ in range(5):
+        a = rng.normal(size=(3, 3))
+        cov = a @ a.T * 1.0e-4
+        pars = np.array([0.21, -0.17, 0.6]) * rng.uniform(0.5, 1.5, size=3)
+        jac = np.zeros((2, 3))
+        for j in range(3):
+            h = np.zeros(3)
+            h[j] = 1.0e-6
+            jac[:, j] = (efun(pars + h) - efun(pars - h)) / 2.0e-6
+        want = jac @ cov @ jac.T
+
+        e1, e2 = efun(pars)
+        e1_err, e2_err, e1e2_cov, flags = _shape_errors(
+            e1, e2, pars[2], cov,
+        )
+        assert flags == 0
+        assert np.allclose(e1_err ** 2, want[0, 0], rtol=1.0e-6)
+        assert np.allclose(e2_err ** 2, want[1, 1], rtol=1.0e-6)
+        assert np.allclose(e1e2_cov, want[0, 1], rtol=1.0e-6, atol=1.0e-12)
+
+    # a variance that is not positive leaves all three undefined
+    e1_err, e2_err, e1e2_cov, flags = _shape_errors(
+        0.1, 0.2, 0.5, np.diag([-1.0, 1.0, 0.0]),
+    )
+    assert flags != 0
+    assert np.isnan(e1_err) and np.isnan(e2_err) and np.isnan(e1e2_cov)
+
+
+@pytest.mark.parametrize('full_errors', [False, True])
+def test_e1e2_cov(full_errors):
+    """
+    the covariance of the errors of e1 and e2.  The scatter of the
+    ellipticity along its own direction is smaller than that across
+    it, so the two errors are uncorrelated for an object along the
+    e1 axis, anticorrelated for one with e1 = e2, and correlated,
+    by the same amount, for one with e1 = -e2
+    """
+    corr = {}
+    for name, (e1, e2) in {
+        'axis': (0.5, 0.0),
+        'plus': (0.35, 0.35),
+        'minus': (0.35, -0.35),
+    }.items():
+        comp = dict(
+            kind='exp', flux=100.0, v=0.0, u=0.0, e1=e1, e2=e2, hlr=0.5,
+        )
+        iso = make_blend_obs([comp], 0.9)
+        noise = np.sqrt(np.sum(iso.image ** 2)) / 1000.0
+        obs = make_blend_obs(
+            [comp], 0.9, noise=noise, rng=np.random.RandomState(31),
+        )
+        res = deblend(
+            obs, [dict(v=0.0, u=0.0, type='exp', Tguess=0.4)],
+            fwhm_smooth=FWHM_SMOOTH, tol=1.0e-6,
+            rng=np.random.RandomState(1), full_errors=full_errors,
+        )
+        assert res['converged']
+        if full_errors:
+            assert res['full_errors']
+        o = res['objects'][0]
+        assert o['e_flags'] == 0 and o['gauss_e_flags'] == 0
+        corr[name] = {}
+        for pre in ('', 'gauss_'):
+            c = o[pre + 'e1e2_cov'] / (o[pre + 'e1_err'] * o[pre + 'e2_err'])
+            assert np.isfinite(c) and np.abs(c) < 1
+            corr[name][pre] = c
+
+    for pre in ('', 'gauss_'):
+        assert np.abs(corr['axis'][pre]) < 0.02
+        assert corr['plus'][pre] < -0.03
+        assert corr['minus'][pre] > 0.03
+        assert np.abs(corr['plus'][pre] + corr['minus'][pre]) < 0.02

@@ -1898,13 +1898,15 @@ class _Deblender(object):
         res['T_err'] = np.nan
         res['e1_err'] = np.nan
         res['e2_err'] = np.nan
+        res['e1e2_cov'] = np.nan
         if fam_err_cov is not None:
             if fam_err_cov[2, 2] > 0:
                 res['T_err'] = np.sqrt(fam_err_cov[2, 2])
             if shape_ok:
-                res['e1_err'], res['e2_err'], eflags = _shape_errors(
-                    res['e1'], res['e2'], res['T'], fam_err_cov,
-                )
+                res['e1_err'], res['e2_err'], res['e1e2_cov'], eflags = \
+                    _shape_errors(
+                        res['e1'], res['e2'], res['T'], fam_err_cov,
+                    )
                 res['e_flags'] |= eflags
         elif shape_ok:
             # no error propagation was possible for a shape that is
@@ -1932,6 +1934,7 @@ class _Deblender(object):
         res['gauss_T_err'] = np.nan
         res['gauss_e1_err'] = np.nan
         res['gauss_e2_err'] = np.nan
+        res['gauss_e1e2_cov'] = np.nan
         res['gauss_e_flags'] = 0
         if m['type'] == 'star':
             res['gauss_e_flags'] |= ngmix.flags.NONPOS_SIZE
@@ -1946,7 +1949,7 @@ class _Deblender(object):
                     res['gauss_T_err'] = np.sqrt(gfam_err_cov[2, 2])
                 if gok:
                     res['gauss_e1_err'], res['gauss_e2_err'], \
-                        geflags = _shape_errors(
+                        res['gauss_e1e2_cov'], geflags = _shape_errors(
                             res['gauss_e1'], res['gauss_e2'],
                             res['gauss_T'], gfam_err_cov,
                         )
@@ -2163,8 +2166,19 @@ def _shape_errors(e1, e2, T, fam_err_cov):
     """
     Delta-method errors of e1, e2 from the family covariance sandwich.
 
-    When either implied variance is not positive the errors are nan
-    and NONPOS_SHAPE_VAR is returned in the flags.
+    fam_err_cov is the covariance of (M1, M2, T) with e_i = M_i / T, so
+    that de_i = (dM_i - e_i dT) / T.  The errors of e1 and e2 are
+    correlated for an elongated object that does not lie along the e1
+    or e2 axis, since the scatter along the ellipticity differs from
+    that across it; the covariance is needed to propagate the errors
+    to another shape convention, such as the reduced shear.
+
+    Returns
+    -------
+    e1_err, e2_err, e1e2_cov, flags
+        When either implied variance is not positive the errors and
+        the covariance are nan and NONPOS_SHAPE_VAR is returned in the
+        flags.
     """
     ev1 = (
         fam_err_cov[0, 0]
@@ -2177,8 +2191,14 @@ def _shape_errors(e1, e2, T, fam_err_cov):
         + e2 ** 2 * fam_err_cov[2, 2]
     ) / T ** 2
     if ev1 > 0 and ev2 > 0:
-        return np.sqrt(ev1), np.sqrt(ev2), 0
-    return np.nan, np.nan, ngmix.flags.NONPOS_SHAPE_VAR
+        ev12 = (
+            fam_err_cov[0, 1]
+            - e2 * fam_err_cov[0, 2]
+            - e1 * fam_err_cov[1, 2]
+            + e1 * e2 * fam_err_cov[2, 2]
+        ) / T ** 2
+        return np.sqrt(ev1), np.sqrt(ev2), ev12, 0
+    return np.nan, np.nan, np.nan, ngmix.flags.NONPOS_SHAPE_VAR
 
 
 def _fchange(newF, oldF, scale):
