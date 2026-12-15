@@ -85,7 +85,9 @@ class LadderResolveError(RuntimeError):
 
 
 # central difference steps: the packed state is normalized to
-# O(1); the sum steps are scaled to the noise.  The update of a
+# O(1), apart from the off-diagonal covariance elements, whose
+# steps are set by _fd_state_steps; the sum steps are scaled to
+# the noise.  The update of a
 # faint member is not linear in its sums over a tenth of their
 # noise: at DS_FAC = 0.1 the finite-difference data response was
 # off by up to 35 percent for such members in field tests, while
@@ -818,19 +820,21 @@ def _ladder_state_derivs(deb, snap, x0, L, caches, Ds, theta0s,
     dNS = {}
     G_fixed = np.zeros((nlad, nband, npars))
     G_total = np.zeros((nlad, nband, npars))
+    steps = _fd_state_steps(deb)
     for ic in range(npars):
+        h = steps[ic]
         xp = x0.copy()
         xm = x0.copy()
-        xp[ic] += FD_H
-        xm[ic] -= FD_H
+        xp[ic] += h
+        xm[ic] -= h
         nsp, fpf, fpt = evaluate(xp)
         nsm, fmf, fmt = evaluate(xm)
         for i in range(nobj):
-            d = (nsp[i] - nsm[i]) / (2 * FD_H * scales[ic])
+            d = (nsp[i] - nsm[i]) / (2 * h * scales[ic])
             if np.any(d != 0):
                 dNS[(i, ic)] = d
-        G_fixed[:, :, ic] = (fpf - fmf) / (2 * FD_H)
-        G_total[:, :, ic] = (fpt - fmt) / (2 * FD_H)
+        G_fixed[:, :, ic] = (fpf - fmf) / (2 * h)
+        G_total[:, :, ic] = (fpt - fmt) / (2 * h)
     _, f0f, f0t = evaluate(x0)
     return dNS, {
         'G_fixed': G_fixed, 'G_total': G_total,
@@ -1351,17 +1355,18 @@ def _fd_jacobian(deb, snap, x0, patched0, slices, pers,
     resolve0 re-solves the amps at each perturbed state.
     """
     npars = x0.size
+    steps = _fd_state_steps(deb)
     J = np.zeros((npars, npars))
     for j in range(npars):
         xp = x0.copy()
         xm = x0.copy()
-        xp[j] += FD_H
-        xm[j] -= FD_H
+        xp[j] += steps[j]
+        xm[j] -= steps[j]
         for i in range(deb.nobj):
             sl = slice(slices[i], slices[i] + pers[i])
             bp = _jacobi_block(deb, snap, xp, i, patched0, resolve0)
             bm = _jacobi_block(deb, snap, xm, i, patched0, resolve0)
-            J[sl, j] = (bp[sl] - bm[sl]) / (2 * FD_H)
+            J[sl, j] = (bp[sl] - bm[sl]) / (2 * steps[j])
     return J
 
 
@@ -1548,6 +1553,51 @@ def _object_layout(deb):
         pers.append(per)
         k += per
     return slices, pers
+
+
+def _fd_state_steps(deb):
+    """
+    The central-difference steps over the packed state.
+
+    FD_H for every component but the off-diagonal elements of the
+    model and weight covariances.  The scale of a component is its
+    absolute value when the state was first packed, floored at 1e-10
+    (see _pack_state), so an off-diagonal element that was zero then
+    has a scaled value of order 1e10: a step of FD_H in it is 1e-14 in
+    physical units and the differences are lost to roundoff (seen as
+    errors of tens of percent in the finite-difference reference for
+    1.6 percent of the fits of a field test).  An off-diagonal element
+    instead takes the physical step of the diagonal elements of its
+    matrix, FD_H times the geometric mean of their scales.
+
+    Replays the _pack_state layout.
+    """
+    from .deblender import _adaptive
+
+    scales = deb.scales
+    steps = np.full(scales.size, FD_H)
+    k = 0
+    for m in deb.models:
+        k += deb.nband
+        if deb.recenter:
+            k += 2
+        if not _adaptive(m):
+            continue
+        # the model covariance of the types that carry one, then
+        # the weight covariance, each as [11, 12, 22]
+        nmat = 1
+        if m['type'] in ('gauss', 'ladder', 'exp', 'dev'):
+            nmat = 2
+        for _ in range(nmat):
+            steps[k + 1] = (
+                FD_H * np.sqrt(scales[k] * scales[k + 2]) / scales[k + 1]
+            )
+            k += 3
+    if k != scales.size:
+        raise ValueError(
+            f'packed state layout mismatch: {k} != {scales.size}'
+        )
+    return steps
 
 
 def _theta_of(deb, i):
@@ -2536,6 +2586,7 @@ def _chain_pieces(deb, snap, x0, caches, Ds, theta0s, slices,
         nsums_cache=nsums_cache, psums_cache=psums_cache,
         freeze_theta=True,
     )
+    steps = _fd_state_steps(deb)
     for i in range(nobj):
         if C[i] is not None:
             continue
@@ -2545,11 +2596,11 @@ def _chain_pieces(deb, snap, x0, caches, Ds, theta0s, slices,
             j = slices[i] + jl
             xp = x0.copy()
             xm = x0.copy()
-            xp[j] += FD_H
-            xm[j] -= FD_H
+            xp[j] += steps[j]
+            xm[j] -= steps[j]
             bp = _jacobi_block(deb, snap, xp, i, patched_frozen)
             bm = _jacobi_block(deb, snap, xm, i, patched_frozen)
-            Ci[:, jl] = (bp[sl] - bm[sl]) / (2 * FD_H)
+            Ci[:, jl] = (bp[sl] - bm[sl]) / (2 * steps[j])
         C[i] = Ci
 
     dNSm = None
