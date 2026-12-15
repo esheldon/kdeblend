@@ -85,9 +85,14 @@ class LadderResolveError(RuntimeError):
 
 
 # central difference steps: the packed state is normalized to
-# O(1); the sum steps are scaled to the noise
+# O(1); the sum steps are scaled to the noise.  The update of a
+# faint member is not linear in its sums over a tenth of their
+# noise: at DS_FAC = 0.1 the finite-difference data response was
+# off by up to 35 percent for such members in field tests, while
+# at 0.01 it agreed with the analytic one to better than 1e-3,
+# with the difference falling as the square of the step
 FD_H = 1.0e-4
-DS_FAC = 0.1
+DS_FAC = 0.01
 
 # deblender attributes an update evaluation can mutate; saved and
 # restored around every Jacobian evaluation.  The enumeration is
