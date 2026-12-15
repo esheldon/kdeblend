@@ -410,6 +410,123 @@ def test_full_errors_anchor_forms():
     )
 
 
+def test_full_errors_fd_data_step(monkeypatch):
+    """the update of a faint object is not linear in its sums over
+    a tenth of their noise, so the finite-difference data response
+    needs a small step: at DS_FAC = 0.1 the reference is off by
+    several percent for this S/N ~ 2 object, at the default it
+    agrees with the chain rule"""
+    from kdeblend import full_errors
+    from kdeblend.deblender import (
+        _Deblender, _prep_epochs, _get_smoothing,
+    )
+
+    rng = np.random.RandomState(23)
+    offsets = [(0.0, 0.0)]
+    mbobs = make_mbobs(rng, offsets, noise_fac=10.0)
+    fwhm_smooth, Tsmooth = _get_smoothing(
+        mbobs, None, 1.05, np.random.RandomState(5),
+    )
+    epochs = _prep_epochs(
+        mbobs, fwhm_smooth=fwhm_smooth, ap_rad=0.0,
+        use_noise_image=False, vcen=0.0, ucen=0.0,
+        store_transfer=True,
+    )
+    objects = [{'v': 0.0, 'u': 0.0, 'type': 'exp', 'Tguess': 0.3}]
+    deb = _Deblender(
+        [epochs], NBAND, objects, fwhm_smooth, Tsmooth, 2000, 1.0e-6,
+    )
+    res = deb.go()
+    assert res['converged']
+    # the test is of a faint object that is still fit as a galaxy
+    assert deb.models[0]['type'] == 'exp'
+
+    cov_c, _, _ = full_errors.full_covariance(deb, mbobs, use_chain=True)
+
+    def worst():
+        cov_f, _, _ = full_errors.full_covariance(
+            deb, mbobs, use_chain=False,
+        )
+        return np.abs(np.sqrt(np.diag(cov_c) / np.diag(cov_f)) - 1).max()
+
+    assert full_errors.DS_FAC <= 0.01
+    assert worst() < 1.0e-3
+
+    monkeypatch.setattr(full_errors, 'DS_FAC', 0.1)
+    assert worst() > 1.0e-2
+
+
+def test_full_errors_fd_state_step(monkeypatch):
+    """an off-diagonal covariance element that is zero when the
+    state is first packed gets the floor scale of 1e-10, and a
+    step of FD_H in the scaled element is lost to roundoff: the
+    finite-difference Jacobian is then off by several percent for
+    this faint pair, where two elements are floored.  With the
+    steps of _fd_state_steps it agrees with the chain rule"""
+    from kdeblend import full_errors
+    from kdeblend.deblender import (
+        _Deblender, _prep_epochs, _get_smoothing,
+    )
+
+    rng = np.random.RandomState(21)
+    offsets = [(-0.625, 0.0), (0.625, 0.0)]
+    mbobs = make_mbobs(rng, offsets, noise_fac=10.0)
+    fwhm_smooth, Tsmooth = _get_smoothing(
+        mbobs, None, 1.05, np.random.RandomState(5),
+    )
+    epochs = _prep_epochs(
+        mbobs, fwhm_smooth=fwhm_smooth, ap_rad=0.0,
+        use_noise_image=False, vcen=0.0, ucen=0.0,
+        store_transfer=True,
+    )
+    objects = [
+        {'v': dv, 'u': du, 'type': 'exp', 'Tguess': 0.3}
+        for du, dv in offsets
+    ]
+    deb = _Deblender(
+        [epochs] * 2, NBAND, objects, fwhm_smooth, Tsmooth,
+        2000, 1.0e-6,
+    )
+    res = deb.go()
+    assert res['converged']
+    # the test is of a state with floored scales
+    floored = deb.scales <= 1.0e-10
+    assert floored.any()
+
+    # only the off-diagonal elements depart from FD_H, and the
+    # floored ones take a physical step set by the diagonals
+    steps = full_errors._fd_state_steps(deb)
+    slices, pers = full_errors._object_layout(deb)
+    offdiag = np.zeros(steps.size, dtype=bool)
+    for sl in slices:
+        offdiag[[sl + NBAND + 1, sl + NBAND + 4]] = True
+    assert np.all(steps[~offdiag] == full_errors.FD_H)
+    assert not floored[~offdiag].any()
+    for k in np.flatnonzero(offdiag):
+        assert np.isclose(
+            steps[k] * deb.scales[k],
+            full_errors.FD_H * np.sqrt(
+                deb.scales[k - 1] * deb.scales[k + 1]
+            ),
+        )
+
+    cov_c, _, _ = full_errors.full_covariance(deb, mbobs, use_chain=True)
+
+    def worst():
+        cov_f, _, _ = full_errors.full_covariance(
+            deb, mbobs, use_chain=False,
+        )
+        return np.abs(np.sqrt(np.diag(cov_c) / np.diag(cov_f)) - 1).max()
+
+    assert worst() < 1.0e-3
+
+    monkeypatch.setattr(
+        full_errors, '_fd_state_steps',
+        lambda deb: np.full(deb.scales.size, full_errors.FD_H),
+    )
+    assert worst() > 1.0e-2
+
+
 @pytest.mark.parametrize('recenter', [False, True])
 def test_full_errors_chain_vs_fd(recenter):
     """the chain-rule Jacobian/data-response assembly agrees
