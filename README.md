@@ -8,8 +8,9 @@ k-space with closed-form neighbor corrections.
 Each band/epoch is deconvolved by its own PSF and smoothed by a common
 round gaussian, placing all the data in a common pre-seeing space (see
 `ngmix.prepsfadmom`).  Objects are modeled with a per-object model
-type and fit by a Jacobi sweep of adaptive-moments steps: every object
-is updated from the same current state, iterated to a fixed point.
+type and fit by Gauss-Seidel sweeps of adaptive-moments steps: the
+objects are updated in turn, each from the current state of the others,
+iterated to a fixed point.
 Because the moment sums are linear in the image, neighbors are never
 rendered or subtracted from images: their contributions to the sums
 are removed in closed form using product-gaussian identities
